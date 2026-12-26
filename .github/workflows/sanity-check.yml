@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
 
 env:
-  hen-bin: hen.bin
+  hen-bin: rayanhen.bin
 
 jobs:
   build:
