@@ -53,5 +53,5 @@ pushd installer > /dev/null
 make
 popd > /dev/null
 
-rm -f hen.bin
-cp installer/installer.bin hen.bin
+rm -f rayanhen.bin
+cp installer/installer.bin rayanhen.bin
