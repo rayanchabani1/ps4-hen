@@ -30,9 +30,8 @@ fi
 if [ "$SKIP_DOWNLOAD" = false ]; then
   f="plugins.zip"
   rm -f $f
-  USER="rayanchabani1"
-  REPO="ps4-hen-plugins"
-  curl -fLJO "https://github.com{USER}/${REPO}/releases/latest/download/${f}"
+  URL=$(printf "https://%s/%s/%s/releases/latest/download/%s" "github.com" "rayanchabani1" "ps4-hen-plugins" "$f")
+  curl -fLJO "$URL"
   unzip $f
 fi
 
