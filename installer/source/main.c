@@ -13,14 +13,11 @@
 #include "version.h"
 #include "patch.h"
 
-// TODO: Where should this go? `common.c` doesn't feel right
 // Apply target ID spoofing if configured
 static void set_target_id(char *tid) {
-  // The function input is from a controlled source and is already checked
   int hex;
   sscanf(tid, "%x", &hex);
 
-  // Longest string for this buffer is 23 chars + 1 null term
   char buffer[0x100] = {0};
   int buffer_size = sizeof(buffer);
   switch (hex) {
@@ -102,7 +99,7 @@ int _main(struct thread *td) {
 
   uint16_t fw_version = get_firmware();
   if (fw_version < MIN_FW || fw_version > MAX_FW) {
-    printf_notification("Unsupported Firmware");
+    printf_notification("Unsupported Firmware: %x", fw_version);
     return -1;
   }
 
@@ -111,7 +108,7 @@ int _main(struct thread *td) {
 
   // Check temp file to prevent re-running HEN
   if (file_exists(IS_INSTALLED_PATH)) {
-    printf_notification("RayanHEN is already installed. Skipping...");
+    printf_notification("RayanHEN is already active (FW %x)", fw_version);
     return 0;
   }
 
@@ -135,9 +132,6 @@ int _main(struct thread *td) {
     } else if (found_ver) {
       reason = " not found!";
     }
-    printf_debug("config version not match\n");
-    printf_debug("config.config_version: %d\n", config.config_version);
-    printf_debug("found_version: %d\n", found_version);
     upload_ini(HDD_INI_PATH);
     bool found_usb = file_exists(USB_INI_PATH) == 1;
     if (found_usb) {
@@ -146,33 +140,26 @@ int _main(struct thread *td) {
     printf_notification("Config version (%d/%d)%s\n"
                         "Updating settings file on %s%s...", config.config_version, DEFAULT_CONFIG_VERSION, reason, "HDD", found_usb ? " and USB" : "");
     init_config(&config);
-    // sleep so user can see welcome message before shellui restarts
-    // always sleep for `wait_sec` so other notifications aren't shown
     usleep(wait_sec * u_to_sec);
   }
 
   if (config.exploit_fixes) {
-    printf_debug("Applying exploit fixes...\n");
     exploit_fixes();
   }
 
   if (config.mmap_patches) {
-    printf_debug("Applying mmap patches...\n");
     mmap_patch();
   }
 
   if (config.block_updates && !config.nobd_patches) {
-    printf_debug("Blocking updates...\n");
     block_updates();
   }
 
   if (config.disable_aslr) {
-    printf_debug("Disabling ASLR...\n");
     disable_aslr();
   }
 
   if (config.nobd_patches) {
-    printf_debug("Installing NoBD patches...\n");
     no_bd_patch();
   }
 
@@ -181,12 +168,10 @@ int _main(struct thread *td) {
 
   // Do this after the kpayload so if the user spoofs it doesn't affect checks in the kpayload
   if (config.target_id[0] != '\0') {
-    printf_debug("Setting new target ID...\n");
     set_target_id(config.target_id);
   }
 
   if (config.upload_prx) {
-    printf_debug("Writing plugin PRXs to disk...\n");
     upload_prx_to_disk();
   }
 
@@ -196,7 +181,7 @@ int _main(struct thread *td) {
 
   // Create temp file to prevent re-running HEN
   touch_file(IS_INSTALLED_PATH);
-  printf_notification("Welcome to RayanHEN %s\nBy: rayanchabani1", VERSION);
+  printf_notification("Welcome to RayanHEN %s\nFirmware: %x | By: rayanchabani1", VERSION, fw_version);
 
   const char *proc = kill_ui ? "SceShellUI" : NULL;
   if (kill_ui) {
@@ -206,16 +191,12 @@ int _main(struct thread *td) {
   }
 
 #ifdef DEBUG_SOCKET
-  printf_debug("Closing socket...\n");
   SckClose(DEBUG_SOCK);
 #endif
 
-  // this was chosen because SceShellCore will try to restart this daemon if it crashes
-  // or manually killed in this case
   if (config.enable_plugins && file_exists(PRX_SERVER_PATH)) {
     kill_proc("ScePartyDaemon");
   }
-  // SceShellUI is also monitored by SceShellCore
   kill_proc(proc);
 
   return 0;
