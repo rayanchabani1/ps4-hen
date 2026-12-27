@@ -15,14 +15,17 @@
 
 // Apply target ID spoofing if configured
 static void set_target_id(char *tid) {
-  int hex;
-  sscanf(tid, "%x", &hex);
+  int hex = 0;
+  if (!tid || tid[0] == '\0' || sscanf(tid, "%x", &hex) != 1) {
+    printf_notification("Spoofing: INVALID...\nCheck your `" HEN_INI "` file");
+    return;
+  }
 
   char buffer[0x100] = {0};
   int buffer_size = sizeof(buffer);
   switch (hex) {
   case 0:
-    break;
+    return;
   case 0x80:
     snprintf(buffer, buffer_size, "Diagnostic");
     break;
@@ -119,26 +122,23 @@ int _main(struct thread *td) {
   struct configuration config;
   init_config(&config);
 
-  const bool ver_match = config.config_version != DEFAULT_CONFIG_VERSION;
-  const bool found_ver = found_version == 0;
+  const bool ver_mismatch = config.config_version != DEFAULT_CONFIG_VERSION;
   bool kill_ui = config.enable_plugins;
   const int wait_sec = 5;
   const int u_to_sec = 1000 * 1000;
   int sleep_sec = kill_ui ? wait_sec : 1;
-  if (file_exists(HDD_INI_PATH) && (ver_match || found_ver)) {
-    const char *reason = " unknown!";
-    if (ver_match) {
-      reason = " out of date!";
-    } else if (found_ver) {
-      reason = " not found!";
-    }
+
+  if (file_exists(HDD_INI_PATH) && ver_mismatch) {
     upload_ini(HDD_INI_PATH);
     bool found_usb = file_exists(USB_INI_PATH) == 1;
     if (found_usb) {
       upload_ini(USB_INI_PATH);
     }
-    printf_notification("Config version (%d/%d)%s\n"
-                        "Updating settings file on %s%s...", config.config_version, DEFAULT_CONFIG_VERSION, reason, "HDD", found_usb ? " and USB" : "");
+    printf_notification(
+        "Config version (%d/%d) out of date!\n"
+        "Updating settings file on %s%s...",
+        config.config_version, DEFAULT_CONFIG_VERSION, "HDD",
+        found_usb ? " and USB" : "");
     init_config(&config);
     usleep(wait_sec * u_to_sec);
   }
