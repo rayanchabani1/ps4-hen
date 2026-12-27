@@ -36,6 +36,7 @@ static void set_config_defaults(struct configuration *config) {
   config->block_updates = DEFAULT_BLOCK_UPDATES;
   config->disable_aslr = DEFAULT_DISABLE_ASLR;
   config->nobd_patches = DEFAULT_NOBD_PATCHES;
+  config->skip_patches = DEFAULT_SKIP_PATCHES;
   config->upload_prx = DEFAULT_UPLOAD_PRX;
   config->enable_plugins = DEFAULT_ENABLE_PLUGINS;
   // target_id is already zeroed by memset, which means no spoofing
@@ -94,6 +95,9 @@ static int config_handler(void *config, const char *name, const char *value) {
     return set_bool_config("upload_prx", value, &config_p->upload_prx, DEFAULT_UPLOAD_PRX);
   } else if (MATCH("enable_plugins")) {
     return set_bool_config("enable_plugins", value, &config_p->enable_plugins, DEFAULT_ENABLE_PLUGINS);
+  } else if (MATCH("id_ftp_enable") || MATCH("id_binloader_enable") || MATCH("id_klog_enable")) {
+    int ignored_toggle = 0;
+    return set_bool_config(name, value, &ignored_toggle, 1);
   } else if (MATCH("target_id")) {
     if (strlen(value) == 1 && value[0] == '0') {
       memset(config_p->target_id, '\0', sizeof(config_p->target_id));
