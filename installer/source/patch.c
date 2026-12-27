@@ -1,8 +1,6 @@
 #include "path.h"
 #include "ps4.h"
 #include <stdbool.h>
-#include <stdlib.h>
-#include <string.h>
 
 #define MAX_PATTERN_LENGTH 512
 #define CHUNK_SIZE (8ul * 1024)
