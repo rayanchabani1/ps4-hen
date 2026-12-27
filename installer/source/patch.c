@@ -1,23 +1,31 @@
 #include "path.h"
 #include "ps4.h"
 #include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MAX_PATTERN_LENGTH 512
+#define CHUNK_SIZE (8ul * 1024)
+#define MEMSET_MAX_LEN (8ul * 1024)
 
 // https://github.com/idc/ps4-experiments-405/blob/361738a2ee8a0fd32090c80bd2b49dae94ff08a5/hostapp_launch_patcher/source/patch.c#L57
 static int get_code_info(const int pid, const void *addrstart, uint64_t *paddress, uint64_t *psize, const uint32_t page_idx) {
+  if (!paddress || !psize) {
+    return -6;
+  }
+
   int mib[4] = {1, 14, 32, pid};
-  size_t size = 0, count = 0;
-  char *data;
-  char *entry;
+  size_t size = 0;
 
   if (sysctl(mib, 4, NULL, &size, NULL, 0) < 0) {
     return -1;
   }
 
-  if (size == 0) {
+  if (size < sizeof(int)) {
     return -2;
   }
 
-  data = (char *)malloc(size);
+  char *data = (char *)malloc(size);
   if (data == NULL) {
     return -3;
   }
@@ -28,8 +36,13 @@ static int get_code_info(const int pid, const void *addrstart, uint64_t *paddres
   }
 
   int struct_size = *(int *)data;
-  count = size / struct_size;
-  entry = data;
+  if (struct_size <= 0 || (size_t)struct_size > size) {
+    free(data);
+    return -2;
+  }
+
+  size_t count = size / (size_t)struct_size;
+  char *entry = data;
 
   int found = 0;
   int valid = 0;
@@ -39,7 +52,7 @@ static int get_code_info(const int pid, const void *addrstart, uint64_t *paddres
     int type = *(int *)(&entry[0x4]);
     uint64_t start_addr = *(uint64_t *)(&entry[0x8]);
     uint64_t end_addr = *(uint64_t *)(&entry[0x10]);
-    uint64_t code_size = end_addr - start_addr;
+    uint64_t code_size = (end_addr >= start_addr) ? (end_addr - start_addr) : 0;
     uint32_t prot = *(uint32_t *)(&entry[0x38]);
 
     if (addrstart && start_addr == (uint64_t)addrstart) {
@@ -74,20 +87,43 @@ static int sys_proc_rw(const int pid, const uintptr_t addr, const void *data, co
   return syscall(108, pid, addr, data, datasz, write_);
 }
 
-static uint32_t pattern_to_byte(const char *pattern, uint8_t *bytes) {
-  uint32_t count = 0;
-  const char *start = pattern;
-  const char *end = pattern + strlen(pattern);
+static uint32_t pattern_to_byte(const char *pattern, uint8_t *bytes, uint8_t *mask, uint32_t max_len) {
+  if (!pattern || !bytes || !mask || max_len == 0) {
+    return 0;
+  }
 
-  for (const char *current = start; current < end; ++current) {
+  uint32_t count = 0;
+  const char *current = pattern;
+
+  while (*current != '\0') {
+    while (*current == ' ' || *current == '\t') {
+      ++current;
+    }
+    if (*current == '\0') {
+      break;
+    }
+    if (count >= max_len) {
+      return 0;
+    }
+
     if (*current == '?') {
+      bytes[count] = 0;
+      mask[count] = 0;
+      count++;
       ++current;
       if (*current == '?') {
         ++current;
       }
-      bytes[count++] = -1;
     } else {
-      bytes[count++] = strtol(current, (char **)&current, 16);
+      char *endptr = NULL;
+      long val = strtol(current, &endptr, 16);
+      if (endptr == current) {
+        return 0;
+      }
+      bytes[count] = (uint8_t)val;
+      mask[count] = 1;
+      count++;
+      current = endptr;
     }
   }
   return count;
@@ -99,56 +135,63 @@ static uint32_t pattern_to_byte(const char *pattern, uint8_t *bytes) {
  * @param module_base Base of the module to search
  * @param module_size Size of the module to search
  * @param signature   IDA-style byte array pattern
- * @credit
- * https://github.com/OneshotGH/CSGOSimple-master/blob/59c1f2ec655b2fcd20a45881f66bbbc9cd0e562e/CSGOSimple/helpers/utils.cpp#L182
  * @returns           Address of the first occurrence
  */
 static uintptr_t PatternScan(const void *module_base, const uint64_t module_size, const char *signature, const uint64_t offset) {
-  if (!module_base || !module_size) {
+  if (!module_base || !module_size || !signature) {
     return 0;
   }
-// constexpr uint32_t MAX_PATTERN_LENGTH = 256;
-#define MAX_PATTERN_LENGTH 512
-  uint8_t patternBytes[MAX_PATTERN_LENGTH] = {0};
-  int32_t patternLength = pattern_to_byte(signature, patternBytes);
-  if (!patternLength || patternLength >= MAX_PATTERN_LENGTH) {
-    return 0;
-  }
-  uint8_t *scanBytes = (uint8_t *)module_base;
 
-  for (uint64_t i = 0; i < module_size; ++i) {
+  uint8_t patternBytes[MAX_PATTERN_LENGTH] = {0};
+  uint8_t patternMask[MAX_PATTERN_LENGTH] = {0};
+  uint32_t patternLength = pattern_to_byte(signature, patternBytes, patternMask, MAX_PATTERN_LENGTH);
+  if (patternLength == 0 || patternLength >= MAX_PATTERN_LENGTH || module_size < patternLength) {
+    return 0;
+  }
+
+  const uint8_t *scanBytes = (const uint8_t *)module_base;
+  const uint64_t limit = module_size - patternLength;
+
+  for (uint64_t i = 0; i <= limit; ++i) {
     bool found = true;
-    for (int32_t j = 0; j < patternLength; ++j) {
-      if (scanBytes[i + j] != patternBytes[j] && patternBytes[j] != 0xff) {
+    for (uint32_t j = 0; j < patternLength; ++j) {
+      if (patternMask[j] && scanBytes[i + j] != patternBytes[j]) {
         found = false;
         break;
       }
     }
     if (found) {
-      return (((uintptr_t)&scanBytes[i] + offset));
+      return ((uintptr_t)&scanBytes[i] + offset);
     }
   }
   return 0;
 }
 
 static uintptr_t pid_chunk_scan(const int pid, const uintptr_t mem_start, const uintptr_t mem_sz, const char *pattern, const size_t pattern_offset) {
-#define chunk_size (8ul * 1024)
+  if (!mem_start || mem_sz == 0 || !pattern) {
+    return 0;
+  }
+
   uintptr_t found = 0;
-  uint8_t mem[chunk_size];
-  for (size_t i = 0; i < (mem_sz - chunk_size); i += chunk_size) {
+  uint8_t mem[CHUNK_SIZE];
+
+  for (size_t i = 0; i < mem_sz; i += CHUNK_SIZE) {
+    const size_t read_len = ((mem_sz - i) < CHUNK_SIZE) ? (mem_sz - i) : CHUNK_SIZE;
     const uintptr_t chunk_start = mem_start + i;
-    sys_proc_rw(pid, chunk_start, (const void *)mem, chunk_size, 0);
-    const uintptr_t mem_start = (uintptr_t)mem;
-    const uintptr_t found_pattern = PatternScan(mem, chunk_size, pattern, pattern_offset);
+    if (sys_proc_rw(pid, chunk_start, mem, read_len, 0) < 0) {
+      continue;
+    }
+
+    const uintptr_t found_pattern = PatternScan(mem, read_len, pattern, pattern_offset);
     if (found_pattern) {
-      const uintptr_t chunk_offset = found_pattern - mem_start;
-      const uintptr_t chunk_found = chunk_start + chunk_offset;
-      found = chunk_found;
-      printf_debug("found data at 0x%lx 0x%lx chunk loc 0x%lx offset 0x%lx\n", found_pattern, chunk_offset, chunk_start, chunk_found);
+      const uintptr_t chunk_offset = found_pattern - (uintptr_t)mem;
+      found = chunk_start + chunk_offset;
+      printf_debug("found data at 0x%lx 0x%lx chunk loc 0x%lx offset 0x%lx\n", found_pattern, chunk_offset, chunk_start, found);
       break;
     }
     sceKernelUsleep(1);
   }
+
   printf_debug("free mem\n");
   if (!found) {
     printf_debug("couldn't find pattern\n"
@@ -156,33 +199,37 @@ static uintptr_t pid_chunk_scan(const int pid, const uintptr_t mem_start, const 
                  "pid %d\n", pattern, pid);
   }
   return found;
-#undef chunk_size
 }
 
 static int sys_proc_memset(const int pid, const uintptr_t src, const uint32_t c, const uint64_t len) {
-#define max_len 8ul * 1024
-  if (len > max_len) {
-    printf_debug("Attempting to memset pid %d with length %lu is larger than maximum length %lu\n", pid, len, max_len);
+  if (len > MEMSET_MAX_LEN) {
+    printf_debug("Attempting to memset pid %d with length %lu is larger than maximum length %lu\n", pid, len, MEMSET_MAX_LEN);
     return -1;
   }
-  uint8_t temp[max_len];
-  memset(temp, c, len);
+  uint8_t temp[MEMSET_MAX_LEN];
+  memset(temp, (int)c, (size_t)len);
   return sys_proc_rw(pid, src, temp, len, 1);
-#undef max_len
 }
 
-static void WriteJump32_pid(const int pid, const uintptr_t src, const uintptr_t dst, const uint64_t len, const bool call) {
+static int WriteJump32_pid(const int pid, const uintptr_t src, const uintptr_t dst, const uint64_t len, const bool call) {
   const int jmpcallbytes = 5;
   if (!src || !dst || len < jmpcallbytes) {
-    return;
+    return -1;
   }
   if (len != jmpcallbytes) {
-    sys_proc_memset(pid, src, 0x90, len);
+    if (sys_proc_memset(pid, src, 0x90, len) < 0) {
+      return -1;
+    }
   }
-  const int32_t relativeAddress = ((uintptr_t)dst - (uintptr_t)src) - jmpcallbytes;
+  const int32_t relativeAddress = (int32_t)(((int64_t)dst - (int64_t)src) - jmpcallbytes);
   const uint8_t op = call ? 0xe8 : 0xe9;
-  sys_proc_rw(pid, src, &op, sizeof(op), 1);
-  sys_proc_rw(pid, src + 1, &relativeAddress, sizeof(relativeAddress), 1);
+  if (sys_proc_rw(pid, src, &op, sizeof(op), 1) < 0) {
+    return -1;
+  }
+  if (sys_proc_rw(pid, src + 1, &relativeAddress, sizeof(relativeAddress), 1) < 0) {
+    return -1;
+  }
+  return 0;
 }
 
 void InstallShellCoreCodeForAppinfo(void) {
@@ -226,9 +273,10 @@ void InstallShellCoreCodeForAppinfo(void) {
             0x64, 0x00, };
         // clang-format on
         if (ehframe_header && sc_update) {
-          sys_proc_rw(shellcore_pid, ehframe_header, code, sizeof(code), 1);
-          WriteJump32_pid(shellcore_pid, sc_update, ehframe_header, 5, true);
-          touch_file(IS_SHELLCORE_APPINFO_INSTALLED_PATH);
+          if (sys_proc_rw(shellcore_pid, ehframe_header, code, sizeof(code), 1) >= 0 &&
+              WriteJump32_pid(shellcore_pid, sc_update, ehframe_header, 5, true) == 0) {
+            touch_file(IS_SHELLCORE_APPINFO_INSTALLED_PATH);
+          }
         }
       }
     }
